@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Расчёт точек разметки профиля."""
+"""Chainage point calculation along profile lines."""
 
 from qgis.core import (
     QgsFeature,
@@ -12,7 +12,7 @@ from qgis.core import (
 
 
 def as_single_line(geometry):
-    """Вернуть одну линию (для multipart — самая длинная часть)."""
+    """Return one line (longest part for multipart)."""
     if geometry is None or geometry.isEmpty():
         return None
 
@@ -36,7 +36,7 @@ def as_single_line(geometry):
 
 
 def reversed_line(geometry):
-    """Развернуть линию без изменения исходного объекта."""
+    """Reverse line without modifying the source feature."""
     geom = as_single_line(geometry)
     if geom is None:
         return QgsGeometry()
@@ -60,7 +60,7 @@ def reversed_line(geometry):
 
 
 def direction_endpoints(geometry, reverse: bool):
-    """Точки начала/конца с учётом разворота."""
+    """Start/end points with optional reverse."""
     geom = as_single_line(geometry)
     if geom is None:
         return None, None
@@ -85,14 +85,33 @@ def _polyline_vertices(geom: QgsGeometry):
     return []
 
 
+def step_decimal_places(step: float) -> int:
+    """
+    Decimal places implied by step.
+    100 → 0, 0.5 → 1, 0.25 → 2.
+    """
+    if step is None or step <= 0:
+        return 0
+    text = f"{float(step):.10f}".rstrip("0").rstrip(".")
+    if "." not in text:
+        return 0
+    return len(text.split(".", 1)[1])
+
+
+def round_mark(value: float, step: float) -> float:
+    """Round mark value to the precision of step."""
+    return round(float(value), step_decimal_places(step))
+
+
 def mark_values(start_mark: float, step: float, length_mark: float):
-    """Список значений подписей от start до start+length, конец всегда включён."""
-    end_mark = start_mark + length_mark
+    """Mark labels from start to start+length; end always included; rounded by step."""
+    start_mark = float(start_mark)
+    end_mark = start_mark + float(length_mark)
     if length_mark <= 0:
-        return [start_mark, end_mark]
+        return [round_mark(start_mark, step), round_mark(end_mark, step)]
 
     if step <= 0 or length_mark <= step:
-        return [start_mark, end_mark]
+        return [round_mark(start_mark, step), round_mark(end_mark, step)]
 
     values = []
     current = start_mark
@@ -100,61 +119,68 @@ def mark_values(start_mark: float, step: float, length_mark: float):
     for _ in range(max_points):
         if current >= end_mark - 1e-9:
             break
-        values.append(round(current, 10))
+        values.append(round_mark(current, step))
         current += step
 
     if not values:
-        values = [start_mark]
-    if abs(values[-1] - end_mark) > 1e-9:
-        values.append(round(end_mark, 10))
+        values = [round_mark(start_mark, step)]
+    end_rounded = round_mark(end_mark, step)
+    if abs(values[-1] - end_rounded) > 1e-9:
+        values.append(end_rounded)
     else:
-        values[-1] = round(end_mark, 10)
+        values[-1] = end_rounded
     return values
 
 
 def _mark_from_fraction(start_mark: float, length_mark: float, fraction: float) -> float:
     fraction = max(0.0, min(1.0, fraction))
     if length_mark > 0:
-        return round(start_mark + fraction * length_mark, 10)
+        return start_mark + fraction * length_mark
     return start_mark if fraction < 0.5 else start_mark + length_mark
 
 
 def _merge_mark_stations(stations, tol_fraction: float):
-    """Слить близкие станции: [(fraction, mark), ...], сортировка по fraction."""
+    """Merge close stations: [(fraction, mark), ...], sorted by fraction."""
     if not stations:
         return []
     stations = sorted(stations, key=lambda x: x[0])
     merged = [stations[0]]
     for frac, mark in stations[1:]:
-        prev_frac, prev_mark = merged[-1]
+        prev_frac, _prev_mark = merged[-1]
         if abs(frac - prev_frac) <= tol_fraction:
-            # оставляем уже имеющуюся (шаговую), если совпало с изгибом
+            # keep existing (usually step mark) when bend coincides
             continue
         merged.append((frac, mark))
     return merged
 
 
-def bend_stations(geom: QgsGeometry, real_length: float, start_mark: float, length_mark: float):
+def bend_stations(
+    geom: QgsGeometry,
+    real_length: float,
+    start_mark: float,
+    length_mark: float,
+    step: float,
+):
     """
-    Промежуточные вершины (изгибы) с отметками, масштабированными
-    в диапазон [start_mark, start_mark + length_mark] по доле длины.
-    Пример: линия целиком размечена от 100 до 200, изгиб посередине → 150.
+    Intermediate vertices (bends) with marks scaled to
+    [start_mark, start_mark + length_mark] by length fraction.
     """
     verts = _polyline_vertices(geom)
     if len(verts) < 3 or real_length <= 0:
         return []
 
     stations = []
-    # без первой и последней вершины — они уже есть как начало/конец
     for pt in verts[1:-1]:
         dist = geom.lineLocatePoint(QgsGeometry.fromPointXY(QgsPointXY(pt)))
         if dist < 0:
             continue
         fraction = dist / real_length
-        # пропускаем почти концы
         if fraction <= 1e-9 or fraction >= 1.0 - 1e-9:
             continue
-        mark = _mark_from_fraction(start_mark, length_mark, fraction)
+        mark = round_mark(
+            _mark_from_fraction(start_mark, length_mark, fraction),
+            step,
+        )
         stations.append((fraction, mark))
     return stations
 
@@ -170,10 +196,8 @@ def build_point_features(
     include_bends: bool = False,
 ):
     """
-    Создать точечные фичи на линии.
-    Подписи масштабируются под length_mark; координаты — по реальной длине.
-    При include_bends добавляются точки на промежуточных вершинах
-    с отметкой по той же шкале разметки.
+    Create point features along the line.
+    Labels use mark length scale; coordinates use real length.
     """
     geom = as_single_line(geometry)
     if geom is None:
@@ -197,7 +221,9 @@ def build_point_features(
         stations.append((fraction, mark))
 
     if include_bends:
-        stations.extend(bend_stations(geom, real_length, start_mark, length_mark))
+        stations.extend(
+            bend_stations(geom, real_length, start_mark, length_mark, step)
+        )
 
     stations = _merge_mark_stations(stations, tol_fraction=1e-9)
 

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import math
 
-from qgis.PyQt.QtCore import Qt, QTimer, QVariant
+from qgis.PyQt.QtCore import Qt, QTimer, QVariant, QPoint
 from qgis.PyQt.QtGui import QColor, QFont
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
@@ -13,6 +13,7 @@ from qgis.PyQt.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -21,6 +22,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from qgis.core import (
+    NULL,
     Qgis,
     QgsFeature,
     QgsMapLayerProxyModel,
@@ -45,11 +47,15 @@ from .chainage import as_single_line, build_point_features, reversed_line
 from .i18n import tr
 
 
-COL_ID = 0
-COL_REAL = 1
-COL_STEP = 2
-COL_LMARK = 3
-COL_REVERSE = 4
+# ✓ | ID | Start | Step | Real length | Mark length | Reverse
+COL_USE = 0
+COL_ID = 1
+COL_START = 2
+COL_STEP = 3
+COL_REAL = 4
+COL_LMARK = 5
+COL_REVERSE = 6
+COL_COUNT = 7
 
 ARROW_COUNT = 10
 PREVIEW_PROP = "pcm_preview"
@@ -78,7 +84,6 @@ def _label_placement(name: str):
         return getattr(placement, name)
     if hasattr(QgsPalLayerSettings, name):
         return getattr(QgsPalLayerSettings, name)
-    # Fallback names differ across QGIS minors
     aliases = {
         "OverPoint": ("OverPoint", "OrderedPositionsAroundPoint", "AroundPoint"),
         "AroundPoint": ("AroundPoint", "OrderedPositionsAroundPoint", "OverPoint"),
@@ -97,7 +102,7 @@ POINT_SIZE_MM = 3.2
 
 
 def _source_line_color(layer: QgsVectorLayer) -> QColor:
-    """Цвет линии из стиля исходного слоя."""
+    """Line color from source layer style."""
     fallback = QColor(80, 80, 80)
     if layer is None:
         return fallback
@@ -158,7 +163,7 @@ def _marker_symbol_for_line_color(color: QColor) -> QgsMarkerSymbol:
 
 
 def _mark_label_settings():
-    """Подписи mark: встроенный режим QGIS «Around point»."""
+    """Mark labels: QGIS built-in Around point placement."""
     text = QgsTextFormat()
     text.setFont(QFont("Times New Roman", 12))
     text.setSize(12)
@@ -183,7 +188,6 @@ def _mark_label_settings():
     settings.enabled = True
     settings.setFormat(text)
 
-    # Авто вокруг точки (штатный placement QGIS)
     settings.placement = _label_placement("AroundPoint")
     if hasattr(settings, "dist"):
         settings.dist = POINT_SIZE_MM * 0.5 + 2.0
@@ -193,6 +197,20 @@ def _mark_label_settings():
         settings.priority = 8
 
     return settings
+
+
+def _is_missing_id_value(value) -> bool:
+    if value is None:
+        return True
+    try:
+        if value == NULL:
+            return True
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, float) and math.isnan(value):
+        return True
+    text = str(value).strip()
+    return text == "" or text.lower() == "null"
 
 
 class ProfileChainageDialog(QDialog):
@@ -218,23 +236,8 @@ class ProfileChainageDialog(QDialog):
         self._build_ui()
         self.clear_map_preview()
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        # After show, pick up the already selected layer
-        # (combo can still be empty when the dialog is first built).
-        QTimer.singleShot(0, self._load_current_layer)
-
-    def _load_current_layer(self):
-        layer = self.layer_combo.currentLayer()
-        if layer is None:
-            return
-        if self.source_layer is not layer or self.table.rowCount() == 0:
-            self.populate_table(layer)
-        else:
-            self.refresh_map_preview()
-
     def _build_ui(self):
-        self.resize(900, 560)
+        self.resize(960, 560)
 
         root = QVBoxLayout(self)
 
@@ -243,7 +246,7 @@ class ProfileChainageDialog(QDialog):
         self.layer_combo = QgsMapLayerComboBox()
         self.layer_combo.setFilters(QgsMapLayerProxyModel.Filter.LineLayer)
         if hasattr(self.layer_combo, "setAllowEmptyLayer"):
-            self.layer_combo.setAllowEmptyLayer(False)
+            self.layer_combo.setAllowEmptyLayer(True)
         self.lbl_layer = QLabel()
         source_layout.addWidget(self.lbl_layer)
         source_layout.addWidget(self.layer_combo, 1)
@@ -267,14 +270,17 @@ class ProfileChainageDialog(QDialog):
         options_layout.addWidget(self.chk_bends)
         root.addWidget(self.options_box)
 
-        self.table = QTableWidget(0, 5)
+        self.table = QTableWidget(0, COL_COUNT)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(COL_USE, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(COL_REVERSE, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setAlternatingRowColors(True)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         root.addWidget(self.table, 1)
 
         self.hint = QLabel()
@@ -295,9 +301,13 @@ class ProfileChainageDialog(QDialog):
         self.btn_close.clicked.connect(self.close)
         self.layer_combo.layerChanged.connect(self.on_layer_changed)
         self.table.cellChanged.connect(self.on_cell_changed)
+        self.table.customContextMenuRequested.connect(self._on_table_context_menu)
+        header.customContextMenuRequested.connect(self._on_header_context_menu)
         self.chk_bends.toggled.connect(self.schedule_preview_refresh)
 
         self.retranslate_ui()
+        # No auto-selected layer when the tool opens
+        self.layer_combo.setLayer(None)
         self._ui_ready = True
 
     def retranslate_ui(self):
@@ -319,9 +329,11 @@ class ProfileChainageDialog(QDialog):
         )
         self.table.setHorizontalHeaderLabels(
             [
+                tr("Use"),
                 tr("ID"),
-                tr("Real length"),
+                tr("Start"),
                 tr("Step"),
+                tr("Real length"),
                 tr("Mark length"),
                 tr("Reverse"),
             ]
@@ -329,7 +341,8 @@ class ProfileChainageDialog(QDialog):
         self.hint.setText(
             tr(
                 "On the map: ID at the profile start, direction arrows, "
-                "preview of mark points with labels (start is always 0). "
+                "preview of mark points with labels. "
+                "Use checkboxes to choose which profiles to mark. "
                 "The source layer is not modified."
             )
         )
@@ -353,7 +366,6 @@ class ProfileChainageDialog(QDialog):
         scene = self.canvas.scene()
         if scene is None or not hasattr(scene, "removeItem"):
             return
-        # only remove if the item is still attached to a scene
         item_scene = item.scene() if hasattr(item, "scene") else None
         if item_scene is not None:
             scene.removeItem(item)
@@ -394,12 +406,14 @@ class ProfileChainageDialog(QDialog):
             self.table.setRowCount(0)
             self.feature_by_row.clear()
             self.source_layer = None
+            self.id_field_name = None
             self.table.blockSignals(False)
             self.clear_map_preview()
             return
         self.populate_table(layer)
 
     def _id_field_name(self, layer: QgsVectorLayer):
+        """Return ID field name if present; do not fall back to other fields."""
         fields = layer.fields()
         for candidate in ("ID", "Id", "id"):
             if fields.indexFromName(candidate) >= 0:
@@ -407,9 +421,25 @@ class ProfileChainageDialog(QDialog):
         for field in fields:
             if field.name().lower() == "id":
                 return field.name()
-        if fields.count():
-            return fields[0].name()
         return None
+
+    @staticmethod
+    def _resolve_profile_ids(features, id_field_name):
+        """
+        Use attribute ID only when the field exists and every feature has a value.
+        Otherwise assign sequential numbers 1..N.
+        """
+        count = len(features)
+        if id_field_name is None or count == 0:
+            return [str(i + 1) for i in range(count)]
+
+        values = []
+        for feat in features:
+            raw = feat[id_field_name]
+            if _is_missing_id_value(raw):
+                return [str(i + 1) for i in range(count)]
+            values.append(str(raw).strip())
+        return values
 
     def populate_table(self, layer: QgsVectorLayer):
         self.table.blockSignals(True)
@@ -423,29 +453,42 @@ class ProfileChainageDialog(QDialog):
             return
 
         self.id_field_name = self._id_field_name(layer)
-        if self.id_field_name is None:
-            QMessageBox.warning(
-                self, tr("Fields"), tr("The layer has no attributes.")
-            )
-            self.table.blockSignals(False)
-            return
-
         step = self.spin_step.value()
 
-        row = 0
+        line_features = []
         for feat in layer.getFeatures():
             geom = as_single_line(feat.geometry())
             if geom is None:
                 continue
-            real_len = geom.length()
-            profile_id = feat[self.id_field_name]
+            line_features.append((feat, geom))
 
+        profile_ids = self._resolve_profile_ids(
+            [feat for feat, _geom in line_features],
+            self.id_field_name,
+        )
+
+        for row, ((feat, geom), profile_id) in enumerate(
+            zip(line_features, profile_ids)
+        ):
+            real_len = geom.length()
             self.table.insertRow(row)
             self.feature_by_row[row] = feat.id()
+
+            use_item = QTableWidgetItem()
+            use_item.setFlags(
+                Qt.ItemFlag.ItemIsUserCheckable
+                | Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+            )
+            use_item.setCheckState(Qt.CheckState.Checked)
+            self.table.setItem(row, COL_USE, use_item)
 
             item_id = QTableWidgetItem(str(profile_id))
             item_id.setFlags(item_id.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.table.setItem(row, COL_ID, item_id)
+
+            self.table.setItem(row, COL_START, self._number_item(0.0))
+            self.table.setItem(row, COL_STEP, self._number_item(step))
 
             item_real = QTableWidgetItem(f"{real_len:.3f}")
             item_real.setFlags(item_real.flags() & ~Qt.ItemFlag.ItemIsEditable)
@@ -453,14 +496,16 @@ class ProfileChainageDialog(QDialog):
             self.table.setItem(row, COL_REAL, item_real)
 
             default_lmark = float(round(real_len))
-            self.table.setItem(row, COL_STEP, self._number_item(step))
             self.table.setItem(row, COL_LMARK, self._number_item(default_lmark))
 
-            chk = QTableWidgetItem()
-            chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-            chk.setCheckState(Qt.CheckState.Unchecked)
-            self.table.setItem(row, COL_REVERSE, chk)
-            row += 1
+            rev = QTableWidgetItem()
+            rev.setFlags(
+                Qt.ItemFlag.ItemIsUserCheckable
+                | Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+            )
+            rev.setCheckState(Qt.CheckState.Unchecked)
+            self.table.setItem(row, COL_REVERSE, rev)
 
         self.table.blockSignals(False)
         if self.table.rowCount() == 0:
@@ -497,9 +542,9 @@ class ProfileChainageDialog(QDialog):
         self.refresh_map_preview()
 
     def on_cell_changed(self, row, column):
-        if column == COL_REVERSE:
+        if column in (COL_USE, COL_REVERSE):
             self.schedule_preview_refresh()
-        elif column in (COL_STEP, COL_LMARK):
+        elif column in (COL_START, COL_STEP, COL_LMARK):
             item = self.table.item(row, column)
             if item is None:
                 return
@@ -513,9 +558,15 @@ class ProfileChainageDialog(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, value)
             self.schedule_preview_refresh()
 
-    def _row_reverse(self, row: int) -> bool:
-        item = self.table.item(row, COL_REVERSE)
+    def _row_checked(self, row: int, column: int) -> bool:
+        item = self.table.item(row, column)
         return item is not None and item.checkState() == Qt.CheckState.Checked
+
+    def _row_use(self, row: int) -> bool:
+        return self._row_checked(row, COL_USE)
+
+    def _row_reverse(self, row: int) -> bool:
+        return self._row_checked(row, COL_REVERSE)
 
     def _row_number(self, row: int, column: int) -> float:
         item = self.table.item(row, column)
@@ -532,13 +583,68 @@ class ProfileChainageDialog(QDialog):
         except ValueError:
             return 0.0
 
+    def _set_check_column(self, column: int, checked: bool):
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        self.table.blockSignals(True)
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, column)
+            if item is not None:
+                item.setCheckState(state)
+        self.table.blockSignals(False)
+        self.refresh_map_preview()
+
+    def _invert_check_column(self, column: int):
+        self.table.blockSignals(True)
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, column)
+            if item is None:
+                continue
+            if item.checkState() == Qt.CheckState.Checked:
+                item.setCheckState(Qt.CheckState.Unchecked)
+            else:
+                item.setCheckState(Qt.CheckState.Checked)
+        self.table.blockSignals(False)
+        self.refresh_map_preview()
+
+    def _on_header_context_menu(self, pos: QPoint):
+        header = self.table.horizontalHeader()
+        col = header.logicalIndexAt(pos)
+        self._show_check_column_menu(col, header.mapToGlobal(pos))
+
+    def _on_table_context_menu(self, pos: QPoint):
+        index = self.table.indexAt(pos)
+        if not index.isValid():
+            return
+        self._show_check_column_menu(
+            index.column(), self.table.viewport().mapToGlobal(pos)
+        )
+
+    def _show_check_column_menu(self, column: int, global_pos: QPoint):
+        if column not in (COL_USE, COL_REVERSE):
+            return
+        if self.table.rowCount() == 0:
+            return
+        menu = QMenu(self)
+        act_all = menu.addAction(tr("Select all"))
+        act_none = menu.addAction(tr("Deselect all"))
+        act_inv = menu.addAction(tr("Invert selection"))
+        chosen = menu.exec(global_pos)
+        if chosen == act_all:
+            self._set_check_column(column, True)
+        elif chosen == act_none:
+            self._set_check_column(column, False)
+        elif chosen == act_inv:
+            self._invert_check_column(column)
+
     def refresh_map_preview(self):
         self.clear_map_preview()
         if self.source_layer is None or self.table.rowCount() == 0:
             return
 
         crs = self.source_layer.crs()
-        self.rubber_arrows = QgsRubberBand(self.canvas, QgsWkbTypes.GeometryType.LineGeometry)
+        self.rubber_arrows = QgsRubberBand(
+            self.canvas, QgsWkbTypes.GeometryType.LineGeometry
+        )
         self.rubber_arrows.setColor(QColor(231, 76, 60, 255))
         self.rubber_arrows.setWidth(3)
 
@@ -561,6 +667,8 @@ class ProfileChainageDialog(QDialog):
         mark_features = []
 
         for row in range(self.table.rowCount()):
+            if not self._row_use(row):
+                continue
             feat_id = self.feature_by_row.get(row)
             if feat_id is None:
                 continue
@@ -581,10 +689,11 @@ class ProfileChainageDialog(QDialog):
             profile_id = self.table.item(row, COL_ID).text()
             step = self._row_number(row, COL_STEP)
             length_mark = self._row_number(row, COL_LMARK)
-            start_mark = 0.0
+            start_mark = self._row_number(row, COL_START)
 
-            # линия профиля — толстая и непрозрачная, чтобы всегда читалась
-            line_rb = QgsRubberBand(self.canvas, QgsWkbTypes.GeometryType.LineGeometry)
+            line_rb = QgsRubberBand(
+                self.canvas, QgsWkbTypes.GeometryType.LineGeometry
+            )
             line_rb.setColor(QColor(20, 90, 200, 255))
             line_rb.setWidth(5)
             line_rb.setToGeometry(draw_geom, self.source_layer)
@@ -600,7 +709,6 @@ class ProfileChainageDialog(QDialog):
                 self.markers_start.append(
                     self._make_marker(sp, QColor(39, 174, 96), size=16)
                 )
-                # подпись ID — против хода профиля (стрелку у старта не рисуем)
                 if fwd is not None:
                     id_geom = self._id_label_point(sp, fwd)
                 else:
@@ -679,7 +787,6 @@ class ProfileChainageDialog(QDialog):
         settings.enabled = True
         settings.setFormat(text)
         settings.placement = _label_placement("OverPoint")
-        # геометрия уже смещена против хода — подпись прямо на точке
         if hasattr(settings, "xOffset"):
             settings.xOffset = 0
         if hasattr(settings, "yOffset"):
@@ -710,7 +817,7 @@ class ProfileChainageDialog(QDialog):
         return marker
 
     def _forward_unit(self, geom: QgsGeometry, length: float):
-        """Единичный вектор направления профиля у начала линии."""
+        """Unit direction vector near the start of the profile."""
         if length <= 0:
             return None
         mupp = max(self.canvas.mapUnitsPerPixel(), 1e-12)
@@ -729,9 +836,9 @@ class ProfileChainageDialog(QDialog):
         return (dx / hyp, dy / hyp)
 
     def _id_label_point(self, start_pt, forward_unit):
-        """Точка для подписи ID — смещение против хода профиля."""
+        """ID label point offset opposite to profile direction."""
         mupp = max(self.canvas.mapUnitsPerPixel(), 1e-12)
-        offset = mupp * 36.0  # ~36 px от старта назад
+        offset = mupp * 36.0
         ux, uy = forward_unit
         return QgsGeometry.fromPointXY(
             QgsPointXY(start_pt.x() - ux * offset, start_pt.y() - uy * offset)
@@ -819,6 +926,8 @@ class ProfileChainageDialog(QDialog):
 
         all_features = []
         for row in range(self.table.rowCount()):
+            if not self._row_use(row):
+                continue
             feat = self.source_layer.getFeature(self.feature_by_row[row])
             if not feat.isValid():
                 continue
@@ -826,7 +935,7 @@ class ProfileChainageDialog(QDialog):
             reverse = self._row_reverse(row)
             step = self._row_number(row, COL_STEP)
             length_mark = self._row_number(row, COL_LMARK)
-            start_mark = 0.0
+            start_mark = self._row_number(row, COL_START)
             profile_id = self.table.item(row, COL_ID).text()
 
             if step <= 0:
@@ -865,7 +974,6 @@ class ProfileChainageDialog(QDialog):
         out_layer.setLabeling(QgsVectorLayerSimpleLabeling(_mark_label_settings()))
         out_layer.setLabelsEnabled(True)
 
-        # превью больше не нужно — есть итоговый слой
         self._remove_preview_layers()
 
         QgsProject.instance().addMapLayer(out_layer)

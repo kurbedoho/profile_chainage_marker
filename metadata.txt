@@ -3,8 +3,8 @@ name=Profile Chainage Marker
 qgisMinimumVersion=3.28
 qgisMaximumVersion=3.99
 description=Mark chainage points along profile lines with scaled labels, direction preview and optional bend points
-version=1.5.2
-releasedate=2026-10-19
+version=1.6.0
+releasedate=2026-10-28
 author=Kurbe
 email=vlad13a@gmail.com
 about=Creates chainage/stationing points along separate profile lines. Shows direction arrows on the map, allows reversing a profile for calculation only (source layer is not modified), and supports step, start mark and target mark length. Labels are scaled to the chosen mark length; the last point is always placed at the line end. Optional points at bends with the same scaled mark values. Output is a temporary point layer (profile_id, mark, seq) in the source CRS. Live preview of IDs and mark points is shown while editing parameters.
@@ -19,7 +19,8 @@ icon=icon.svg
 experimental=False
 deprecated=False
 supportsQt6=True
-changelog=1.5.2 - Fixed crash on QGIS 3.34 when opening the dialog (LabelPredefinedPointPosition.OverPoint)
+changelog=1.6.0 - Per-profile start mark column; mark selected profiles only; no auto layer selection; sequential IDs when ID is missing; round all marks to step precision
+    1.5.2 - Fixed crash on QGIS 3.34 when opening the dialog (LabelPredefinedPointPosition.OverPoint)
     1.5.1 - Added English language support (UI follows QGIS locale: Russian QGIS → Russian, otherwise English)
     1.5.0 - First working release: mark chainage points along profile lines with scaled labels; per-profile step, mark length and reverse; optional bend points; live map preview (ID, direction arrows, mark points); temporary output layer; version and date in menu title; QGIS 3.28+ / Qt6
     1.4.0 - Live preview of mark points and profile ID at line start

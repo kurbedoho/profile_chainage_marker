@@ -29,22 +29,27 @@ _RU = {
         "Отметка масштабируется под «Длину разметки» "
         "(например разметка 0…200, изгиб посередине → 100)."
     ),
+    "Use": "Учитывать",
     "ID": "ID",
+    "Start": "Старт",
     "Real length": "Реальная длина",
     "Step": "Шаг",
     "Mark length": "Длина разметки",
     "Reverse": "Развернуть",
+    "Select all": "Выбрать все",
+    "Deselect all": "Снять все",
+    "Invert selection": "Инвертировать выбор",
     "On the map: ID at the profile start, direction arrows, "
-    "preview of mark points with labels (start is always 0). "
+    "preview of mark points with labels. "
+    "Use checkboxes to choose which profiles to mark. "
     "The source layer is not modified.": (
         "На карте: ID у начала профиля, стрелки направления, "
-        "превью точек с подписями mark (старт всегда 0). "
+        "превью точек с подписями mark. "
+        "Галочками выберите, какие профили размечать. "
         "Исходный слой не меняется."
     ),
     "Create points": "Создать точки",
     "Close": "Закрыть",
-    "Fields": "Поля",
-    "The layer has no attributes.": "У слоя нет атрибутов.",
     "Data": "Данные",
     "The layer has no line features.": "В слое нет линейных объектов.",
     "Load lines into the table first.": "Сначала загрузите линии в таблицу.",
