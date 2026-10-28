@@ -329,7 +329,7 @@ class ProfileChainageDialog(QDialog):
         )
         self.table.setHorizontalHeaderLabels(
             [
-                tr("Use"),
+                "✓",
                 tr("ID"),
                 tr("Start"),
                 tr("Step"),
