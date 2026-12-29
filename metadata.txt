@@ -3,12 +3,12 @@ name=Profile Chainage Marker
 qgisMinimumVersion=3.28
 qgisMaximumVersion=3.99
 description=Mark chainage points along profile lines with scaled labels, direction preview and optional bend points
-version=1.6.0
-releasedate=2026-10-28
+version=1.7.0
+releasedate=2026-12-29
 author=Kurbe
 email=vlad13a@gmail.com
-about=Creates chainage/stationing points along separate profile lines. Shows direction arrows on the map, allows reversing a profile for calculation only (source layer is not modified), and supports step, start mark and target mark length. Labels are scaled to the chosen mark length; the last point is always placed at the line end. Optional points at bends with the same scaled mark values. Output is a temporary point layer (profile_id, mark, seq) in the source CRS. Live preview of IDs and mark points is shown while editing parameters.
-    Разметка отдельных линий-профилей точками с подписью по длине. Стрелки направления, разворот только для расчёта, шаг/старт/длина разметки, опционально точки на изгибах, живой превью.
+about=Creates chainage/stationing points along separate profile lines. Shows direction arrows on the map, allows reversing a profile for calculation only (source layer is not modified), and supports step, start mark and target mark length. Optional “Multiples of step” keeps a non-grid start mark and places intermediate marks on the step grid. Labels are scaled to the chosen mark length; the last point is always placed at the line end. Optional points at bends with the same scaled mark values. Output is a temporary point layer (profile_id, mark, seq) in the source CRS. Live preview of IDs and mark points is shown while editing parameters.
+    Разметка отдельных линий-профилей точками с подписью по длине. Стрелки направления, разворот только для расчёта, шаг/старт/длина разметки, опция «Кратные шагу», точки на изгибах, живой превью.
 tracker=https://github.com/kurbedoho/profile_chainage_marker/issues
 repository=https://github.com/kurbedoho/profile_chainage_marker
 hasProcessingProvider=no
@@ -19,7 +19,8 @@ icon=icon.svg
 experimental=False
 deprecated=False
 supportsQt6=True
-changelog=1.6.0 - Per-profile start mark column; mark selected profiles only; no auto layer selection; sequential IDs when ID is missing; round all marks to step precision
+changelog=1.7.0 - Per-profile “Multiples of step” option: keep a non-grid start mark and place intermediate marks on the step grid
+    1.6.0 - Per-profile start mark column; mark selected profiles only; no auto layer selection; sequential IDs when ID is missing; round all marks to step precision
     1.5.2 - Fixed crash on QGIS 3.34 when opening the dialog (LabelPredefinedPointPosition.OverPoint)
     1.5.1 - Added English language support (UI follows QGIS locale: Russian QGIS → Russian, otherwise English)
     1.5.0 - First working release: mark chainage points along profile lines with scaled labels; per-profile step, mark length and reverse; optional bend points; live map preview (ID, direction arrows, mark points); temporary output layer; version and date in menu title; QGIS 3.28+ / Qt6

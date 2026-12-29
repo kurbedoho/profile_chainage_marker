@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Chainage point calculation along profile lines."""
 
+import math
+
 from qgis.core import (
     QgsFeature,
     QgsGeometry,
@@ -103,23 +105,73 @@ def round_mark(value: float, step: float) -> float:
     return round(float(value), step_decimal_places(step))
 
 
-def mark_values(start_mark: float, step: float, length_mark: float):
-    """Mark labels from start to start+length; end always included; rounded by step."""
+def _step_tol(step: float) -> float:
+    step = abs(float(step)) if step else 0.0
+    decimals = step_decimal_places(step) if step > 0 else 0
+    return max(1e-8, step * 1e-9, 10 ** -(decimals + 4))
+
+
+def is_multiple_of_step(value: float, step: float) -> bool:
+    """True when value lies on the step grid (0, step, 2*step, …)."""
+    if step is None or float(step) <= 0:
+        return True
+    value = float(value)
+    step = float(step)
+    nearest = round(value / step) * step
+    return abs(value - nearest) <= _step_tol(step)
+
+
+def next_multiple_strictly_after(value: float, step: float) -> float:
+    """Smallest multiple of step that is strictly greater than value."""
+    value = float(value)
+    step = float(step)
+    tol = _step_tol(step)
+    k = math.floor((value + tol) / step) + 1
+    candidate = k * step
+    if candidate <= value + tol:
+        candidate = (k + 1) * step
+    return candidate
+
+
+def mark_values(
+    start_mark: float,
+    step: float,
+    length_mark: float,
+    align_to_step: bool = False,
+):
+    """
+    Mark labels from start to start+length; end always included; rounded by step.
+
+    align_to_step: keep the start mark, then place intermediate marks on
+    multiples of step (start 12, step 100 → 12, 100, 200, …, end).
+    """
     start_mark = float(start_mark)
     end_mark = start_mark + float(length_mark)
     if length_mark <= 0:
         return [round_mark(start_mark, step), round_mark(end_mark, step)]
 
-    if step <= 0 or length_mark <= step:
+    if step <= 0:
+        return [round_mark(start_mark, step), round_mark(end_mark, step)]
+
+    use_align = bool(align_to_step) and not is_multiple_of_step(start_mark, step)
+
+    if not use_align and length_mark <= step:
         return [round_mark(start_mark, step), round_mark(end_mark, step)]
 
     values = []
-    current = start_mark
-    max_points = int(length_mark / step) + 3
+    if use_align:
+        values.append(round_mark(start_mark, step))
+        current = next_multiple_strictly_after(start_mark, step)
+    else:
+        current = start_mark
+
+    max_points = int(abs(length_mark) / step) + 5
     for _ in range(max_points):
         if current >= end_mark - 1e-9:
             break
-        values.append(round_mark(current, step))
+        rounded = round_mark(current, step)
+        if not values or abs(values[-1] - rounded) > 1e-9:
+            values.append(rounded)
         current += step
 
     if not values:
@@ -194,6 +246,7 @@ def build_point_features(
     profile_id,
     fields,
     include_bends: bool = False,
+    align_to_step: bool = False,
 ):
     """
     Create point features along the line.
@@ -211,7 +264,7 @@ def build_point_features(
         return []
 
     stations = []
-    marks = mark_values(start_mark, step, length_mark)
+    marks = mark_values(start_mark, step, length_mark, align_to_step=align_to_step)
     for mark in marks:
         if length_mark > 0:
             fraction = (mark - start_mark) / length_mark

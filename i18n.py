@@ -31,6 +31,14 @@ _RU = {
     ),
     "ID": "ID",
     "Start": "Старт",
+    "Multiples of step": "Кратные шагу",
+    "Available when Start is not a multiple of Step. "
+    "Keeps the start mark, then places intermediate marks on the step grid "
+    "(start 12, step 100 → 12, 100, 200). The end mark stays at the line end.": (
+        "Доступно, если Старт не кратен Шагу. "
+        "Сохраняет стартовую отметку, промежуточные ставит на сетке шага "
+        "(старт 12, шаг 100 → 12, 100, 200). Конечная отметка остаётся на конце линии."
+    ),
     "Real length": "Реальная длина",
     "Step": "Шаг",
     "Mark length": "Длина разметки",
@@ -41,10 +49,12 @@ _RU = {
     "On the map: ID at the profile start, direction arrows, "
     "preview of mark points with labels. "
     "Use checkboxes to choose which profiles to mark. "
+    "“Multiples of step” is available when Start is not a multiple of Step. "
     "The source layer is not modified.": (
         "На карте: ID у начала профиля, стрелки направления, "
         "превью точек с подписями mark. "
         "Галочками выберите, какие профили размечать. "
+        "«Кратные шагу» доступно, если Старт не кратен Шагу. "
         "Исходный слой не меняется."
     ),
     "Create points": "Создать точки",

@@ -43,19 +43,25 @@ from qgis.core import (
 )
 from qgis.gui import QgsMapLayerComboBox, QgsRubberBand, QgsVertexMarker
 
-from .chainage import as_single_line, build_point_features, reversed_line
+from .chainage import (
+    as_single_line,
+    build_point_features,
+    is_multiple_of_step,
+    reversed_line,
+)
 from .i18n import tr
 
 
-# ✓ | ID | Start | Step | Real length | Mark length | Reverse
+# ✓ | ID | Start | Multiples of step | Step | Real length | Mark length | Reverse
 COL_USE = 0
 COL_ID = 1
 COL_START = 2
-COL_STEP = 3
-COL_REAL = 4
-COL_LMARK = 5
-COL_REVERSE = 6
-COL_COUNT = 7
+COL_MULTIPLES = 3
+COL_STEP = 4
+COL_REAL = 5
+COL_LMARK = 6
+COL_REVERSE = 7
+COL_COUNT = 8
 
 ARROW_COUNT = 10
 PREVIEW_PROP = "pcm_preview"
@@ -237,7 +243,7 @@ class ProfileChainageDialog(QDialog):
         self.clear_map_preview()
 
     def _build_ui(self):
-        self.resize(960, 560)
+        self.resize(1080, 560)
 
         root = QVBoxLayout(self)
 
@@ -275,6 +281,9 @@ class ProfileChainageDialog(QDialog):
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(COL_USE, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(
+            COL_MULTIPLES, QHeaderView.ResizeMode.ResizeToContents
+        )
         header.setSectionResizeMode(COL_REVERSE, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -332,17 +341,28 @@ class ProfileChainageDialog(QDialog):
                 "✓",
                 tr("ID"),
                 tr("Start"),
+                tr("Multiples of step"),
                 tr("Step"),
                 tr("Real length"),
                 tr("Mark length"),
                 tr("Reverse"),
             ]
         )
+        multiples_header = self.table.horizontalHeaderItem(COL_MULTIPLES)
+        if multiples_header is not None:
+            multiples_header.setToolTip(
+                tr(
+                    "Available when Start is not a multiple of Step. "
+                    "Keeps the start mark, then places intermediate marks on the step grid "
+                    "(start 12, step 100 → 12, 100, 200). The end mark stays at the line end."
+                )
+            )
         self.hint.setText(
             tr(
                 "On the map: ID at the profile start, direction arrows, "
                 "preview of mark points with labels. "
                 "Use checkboxes to choose which profiles to mark. "
+                "“Multiples of step” is available when Start is not a multiple of Step. "
                 "The source layer is not modified."
             )
         )
@@ -488,6 +508,7 @@ class ProfileChainageDialog(QDialog):
             self.table.setItem(row, COL_ID, item_id)
 
             self.table.setItem(row, COL_START, self._number_item(0.0))
+            self.table.setItem(row, COL_MULTIPLES, self._check_item(False))
             self.table.setItem(row, COL_STEP, self._number_item(step))
 
             item_real = QTableWidgetItem(f"{real_len:.3f}")
@@ -498,14 +519,8 @@ class ProfileChainageDialog(QDialog):
             default_lmark = float(round(real_len))
             self.table.setItem(row, COL_LMARK, self._number_item(default_lmark))
 
-            rev = QTableWidgetItem()
-            rev.setFlags(
-                Qt.ItemFlag.ItemIsUserCheckable
-                | Qt.ItemFlag.ItemIsEnabled
-                | Qt.ItemFlag.ItemIsSelectable
-            )
-            rev.setCheckState(Qt.CheckState.Unchecked)
-            self.table.setItem(row, COL_REVERSE, rev)
+            self.table.setItem(row, COL_REVERSE, self._check_item(False))
+            self._sync_multiples_checkbox(row)
 
         self.table.blockSignals(False)
         if self.table.rowCount() == 0:
@@ -531,6 +546,43 @@ class ProfileChainageDialog(QDialog):
         item.setData(Qt.ItemDataRole.UserRole, float(value))
         return item
 
+    @staticmethod
+    def _check_item(checked: bool) -> QTableWidgetItem:
+        item = QTableWidgetItem()
+        item.setFlags(
+            Qt.ItemFlag.ItemIsUserCheckable
+            | Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsSelectable
+        )
+        item.setCheckState(
+            Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        )
+        return item
+
+    def _multiples_available(self, row: int) -> bool:
+        step = self._row_number(row, COL_STEP)
+        start = self._row_number(row, COL_START)
+        return step > 0 and not is_multiple_of_step(start, step)
+
+    def _sync_multiples_checkbox(self, row: int):
+        item = self.table.item(row, COL_MULTIPLES)
+        if item is None:
+            return
+        available = self._multiples_available(row)
+        flags = Qt.ItemFlag.ItemIsSelectable
+        if available:
+            flags |= Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+        else:
+            item.setCheckState(Qt.CheckState.Unchecked)
+        item.setFlags(flags)
+        item.setToolTip(
+            tr(
+                "Available when Start is not a multiple of Step. "
+                "Keeps the start mark, then places intermediate marks on the step grid "
+                "(start 12, step 100 → 12, 100, 200). The end mark stays at the line end."
+            )
+        )
+
     def apply_defaults_to_table(self):
         if self.table.rowCount() == 0:
             return
@@ -538,11 +590,12 @@ class ProfileChainageDialog(QDialog):
         step = self.spin_step.value()
         for row in range(self.table.rowCount()):
             self.table.setItem(row, COL_STEP, self._number_item(step))
+            self._sync_multiples_checkbox(row)
         self.table.blockSignals(False)
         self.refresh_map_preview()
 
     def on_cell_changed(self, row, column):
-        if column in (COL_USE, COL_REVERSE):
+        if column in (COL_USE, COL_REVERSE, COL_MULTIPLES):
             self.schedule_preview_refresh()
         elif column in (COL_START, COL_STEP, COL_LMARK):
             item = self.table.item(row, column)
@@ -556,6 +609,10 @@ class ProfileChainageDialog(QDialog):
                 item.setText(f"{value:g}")
                 self.table.blockSignals(False)
             item.setData(Qt.ItemDataRole.UserRole, value)
+            if column in (COL_START, COL_STEP):
+                self.table.blockSignals(True)
+                self._sync_multiples_checkbox(row)
+                self.table.blockSignals(False)
             self.schedule_preview_refresh()
 
     def _row_checked(self, row: int, column: int) -> bool:
@@ -567,6 +624,11 @@ class ProfileChainageDialog(QDialog):
 
     def _row_reverse(self, row: int) -> bool:
         return self._row_checked(row, COL_REVERSE)
+
+    def _row_multiples(self, row: int) -> bool:
+        return self._multiples_available(row) and self._row_checked(
+            row, COL_MULTIPLES
+        )
 
     def _row_number(self, row: int, column: int) -> float:
         item = self.table.item(row, column)
@@ -583,10 +645,17 @@ class ProfileChainageDialog(QDialog):
         except ValueError:
             return 0.0
 
+    def _check_column_editable(self, row: int, column: int) -> bool:
+        if column == COL_MULTIPLES:
+            return self._multiples_available(row)
+        return column in (COL_USE, COL_REVERSE)
+
     def _set_check_column(self, column: int, checked: bool):
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
         self.table.blockSignals(True)
         for row in range(self.table.rowCount()):
+            if not self._check_column_editable(row, column):
+                continue
             item = self.table.item(row, column)
             if item is not None:
                 item.setCheckState(state)
@@ -596,6 +665,8 @@ class ProfileChainageDialog(QDialog):
     def _invert_check_column(self, column: int):
         self.table.blockSignals(True)
         for row in range(self.table.rowCount()):
+            if not self._check_column_editable(row, column):
+                continue
             item = self.table.item(row, column)
             if item is None:
                 continue
@@ -620,7 +691,7 @@ class ProfileChainageDialog(QDialog):
         )
 
     def _show_check_column_menu(self, column: int, global_pos: QPoint):
-        if column not in (COL_USE, COL_REVERSE):
+        if column not in (COL_USE, COL_REVERSE, COL_MULTIPLES):
             return
         if self.table.rowCount() == 0:
             return
@@ -736,6 +807,7 @@ class ProfileChainageDialog(QDialog):
                         profile_id,
                         marks_layer.fields(),
                         include_bends=self.chk_bends.isChecked(),
+                        align_to_step=self._row_multiples(row),
                     )
                 )
 
@@ -955,6 +1027,7 @@ class ProfileChainageDialog(QDialog):
                 profile_id,
                 out_layer.fields(),
                 include_bends=self.chk_bends.isChecked(),
+                align_to_step=self._row_multiples(row),
             )
             all_features.extend(built)
 
